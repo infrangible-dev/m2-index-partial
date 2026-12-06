@@ -2,64 +2,68 @@
 
 declare(strict_types=1);
 
-namespace Infrangible\IndexPartial\Console\Script;
-
-use FeWeDev\Base\Variables;
-use Infrangible\Core\Console\Command\Script;
-use Infrangible\IndexPartial\Model\Indexing;
-use Symfony\Component\Console\Input\InputInterface;
-use Symfony\Component\Console\Output\OutputInterface;
-
 /**
  * @author      Andreas Knollmann
- * @copyright   Copyright (c) 2014-2024 Softwareentwicklung Andreas Knollmann
+ * @copyright   Copyright (c) 2014-2026 Softwareentwicklung Andreas Knollmann
  * @license     http://www.opensource.org/licenses/mit-license.php MIT
  */
-class PartialIndexing extends Script
+
+namespace Infrangible\IndexPartial\Console\Script;
+
+use Infrangible\IndexPartial\Model\Indexing;
+use Symfony\Component\Console\Exception\InvalidOptionException;
+use Symfony\Component\Console\Input\InputInterface;
+use Symfony\Component\Console\Output\OutputInterface;
+use Throwable;
+
+/**
+ * Updates the given indexes for the given entities, in the given or all store views.
+ */
+class PartialIndexing extends IndexScript
 {
-    /** @var Variables */
-    protected $variables;
-
-    /** @var Indexing */
-    protected $indexing;
-
-    public function __construct(Variables $variables, Indexing $indexing)
+    /**
+     * @param Indexing $indexing
+     */
+    public function __construct(protected Indexing $indexing)
     {
-        $this->variables = $variables;
-        $this->indexing = $indexing;
     }
 
     /**
-     * @throws \Throwable
+     * Updates the indexes.
+     *
+     * @param InputInterface $input
+     * @param OutputInterface $output
+     *
+     * @return int
+     * @throws InvalidOptionException if an option has an invalid value
+     * @throws Throwable
      */
     public function execute(InputInterface $input, OutputInterface $output): int
     {
-        $indexer = $input->getOption('indexer');
-        $indexers = explode(
-            ',',
-            trim($indexer)
-        );
+        $codes = $this->getListOption($input, 'indexer');
+        $entityIds = $this->getIdsOption($input, 'entity_id');
+        $storeIds = $this->getIdsOption($input, 'store');
 
-        $entityId = $input->getOption('entity_id');
-        $entityIds = explode(
-            ',',
-            trim($entityId)
-        );
+        if ($codes === [] || $entityIds === []) {
+            throw new InvalidOptionException('The options indexer and entity_id need at least one value');
+        }
 
-        $storeId = $input->getOption('store');
-        $storeIds = $this->variables->isEmpty($storeId) ? [0] : explode(
-            ',',
-            $storeId
-        );
+        $unsupportedCodes = array_diff($codes, $this->indexing->getIndexCodes());
 
-        foreach ($indexers as $indexer) {
+        if ($unsupportedCodes !== []) {
+            throw new InvalidOptionException(
+                sprintf(
+                    'Unsupported index: %s (supported: %s)',
+                    implode(', ', $unsupportedCodes),
+                    implode(', ', $this->indexing->getIndexCodes())
+                )
+            );
+        }
+
+        foreach ($codes as $code) {
             foreach ($entityIds as $entityId) {
-                foreach ($storeIds as $storeId) {
-                    $this->indexing->addIndexEvent(
-                        $indexer,
-                        $this->variables->intValue($entityId),
-                        $this->variables->intValue($storeId)
-                    );
+                foreach ($storeIds === [] ? [0] : $storeIds as $storeId) {
+                    $this->indexing->addIndexEvent($code, $entityId, $storeId);
                 }
             }
         }
@@ -68,17 +72,7 @@ class PartialIndexing extends Script
 
         $this->indexing->reindex();
 
-        $resultTime = microtime(true) - $startTime;
-
-        $output->writeln(
-            sprintf(
-                'Indexes have been rebuilt successfully in %s',
-                gmdate(
-                    'H:i:s',
-                    $this->variables->intValue(round($resultTime))
-                )
-            )
-        );
+        $this->writeDuration($output, 'Indexes have been rebuilt successfully', $startTime);
 
         return 0;
     }

@@ -2,145 +2,139 @@
 
 declare(strict_types=1);
 
+/**
+ * @author      Andreas Knollmann
+ * @copyright   Copyright (c) 2014-2026 Softwareentwicklung Andreas Knollmann
+ * @license     http://www.opensource.org/licenses/mit-license.php MIT
+ */
+
 namespace Infrangible\IndexPartial\Model;
 
-use Exception;
 use FeWeDev\Base\Variables;
 use Infrangible\Core\Helper\Index;
 use Infrangible\Core\Helper\Stores;
 use Infrangible\IndexPartial\Helper\Data;
-use Infrangible\IndexPartial\Model\TransientIndexer\CategoryUrlRewrite;
-use Infrangible\IndexPartial\Model\TransientIndexer\ProductUrlRewrite;
-use Magento\Catalog\Model\Indexer\Category\Flat\State;
+use InvalidArgumentException;
+use Magento\Catalog\Model\Indexer\Category\Flat\State as CategoryFlatState;
+use Magento\Catalog\Model\Indexer\Product\Flat\State as ProductFlatState;
 use Magento\Framework\DataObject;
-use Magento\Framework\Event\Manager;
+use Magento\Framework\Event\ManagerInterface;
 use Magento\Framework\Indexer\StateInterface;
 use Magento\Indexer\Model\Indexer;
 use Magento\Indexer\Model\IndexerFactory;
-use Magento\Indexer\Model\ResourceModel\Indexer\StateFactory;
 use Psr\Log\LoggerInterface;
 use Throwable;
+use UnexpectedValueException;
 
 /**
- * @author      Andreas Knollmann
- * @copyright   Copyright (c) 2014-2024 Softwareentwicklung Andreas Knollmann
- * @license     http://www.opensource.org/licenses/mit-license.php MIT
+ * Collects the entities whose indexes have to be updated, for example during an import, and updates the indexes for
+ * these entities only. Indexes in the mode "Update by Schedule" are marked as invalid instead. Other modules can
+ * change the indexes and entities in the event "infrangible_indexpartial_reindex_before".
  */
 class Indexing
 {
-    /** @var LoggerInterface */
-    protected $logging;
+    /** @var string */
+    public const EVENT_REINDEX_BEFORE = 'infrangible_indexpartial_reindex_before';
 
-    /** @var Manager */
-    protected $eventManager;
-
-    /** @var Variables */
-    protected $variables;
-
-    /** @var Stores */
-    protected $storeHelper;
-
-    /** @var Index */
-    protected $indexHelper;
-
-    /** @var Data */
-    protected $dataHelper;
-
-    /** @var IndexerFactory */
-    protected $indexerFactory;
-
-    /** @var TransientIndexerFactory */
-    protected $transientIndexerFactory;
-
-    /** @var StateFactory */
-    protected $stateResourceFactory;
-
-    /** @var State */
-    protected $categoryFlatState;
-
-    /** @var \Magento\Catalog\Model\Indexer\Product\Flat\State */
-    protected $productFlatState;
+    /** @var string */
+    public const EVENT_REINDEX_AFTER = 'infrangible_indexpartial_reindex_after';
 
     /** @var bool */
-    private $test = false;
+    private bool $test = false;
 
-    /** @var array */
-    private $indexEvents = [];
+    /** @var array<string, array<int, array<int, array<string, mixed>>>> additional data by entity, store and index */
+    private array $indexEvents = [];
 
+    /**
+     * @param Variables $variables
+     * @param Stores $storeHelper
+     * @param Index $indexHelper
+     * @param Data $dataHelper
+     * @param LoggerInterface $logging
+     * @param ManagerInterface $eventManager
+     * @param IndexerFactory $indexerFactory
+     * @param CategoryFlatState $categoryFlatState
+     * @param ProductFlatState $productFlatState
+     */
     public function __construct(
-        Variables $variables,
-        Stores $storeHelper,
-        Index $indexHelper,
-        Data $dataHelper,
-        LoggerInterface $logging,
-        Manager $eventManager,
-        IndexerFactory $indexerFactory,
-        TransientIndexerFactory $transientIndexerFactory,
-        StateFactory $stateResourceFactory,
-        State $categoryFlatState,
-        \Magento\Catalog\Model\Indexer\Product\Flat\State $productFlatState
+        protected Variables $variables,
+        protected Stores $storeHelper,
+        protected Index $indexHelper,
+        protected Data $dataHelper,
+        protected LoggerInterface $logging,
+        protected ManagerInterface $eventManager,
+        protected IndexerFactory $indexerFactory,
+        protected CategoryFlatState $categoryFlatState,
+        protected ProductFlatState $productFlatState
     ) {
-        $this->variables = $variables;
-        $this->storeHelper = $storeHelper;
-        $this->indexHelper = $indexHelper;
-        $this->dataHelper = $dataHelper;
-
-        $this->logging = $logging;
-        $this->eventManager = $eventManager;
-        $this->indexerFactory = $indexerFactory;
-        $this->transientIndexerFactory = $transientIndexerFactory;
-        $this->stateResourceFactory = $stateResourceFactory;
-        $this->categoryFlatState = $categoryFlatState;
-        $this->productFlatState = $productFlatState;
     }
 
+    /**
+     * Checks whether the indexes are only reported, not updated.
+     *
+     * @return bool
+     */
+    public function isTest(): bool
+    {
+        return $this->test;
+    }
+
+    /**
+     * Sets whether the indexes are only reported, not updated.
+     *
+     * @param bool $test
+     *
+     * @return void
+     */
+    public function setTest(bool $test = true): void
+    {
+        $this->test = $test;
+    }
+
+    /**
+     * Returns the collected entities: additional data by entity ID by store ID by index code.
+     *
+     * @return array<string, array<int, array<int, array<string, mixed>>>>
+     */
     public function getIndexEvents(): array
     {
         return $this->indexEvents;
     }
 
     /**
-     * @throws Exception
+     * Collects an entity whose index has to be updated, in all stores for the store ID 0.
+     *
+     * The additional data (for example the status of a product) is merged with the data collected before.
+     *
+     * @param string $code the code of the index, for example Data::PROCESS_CATALOG_PRODUCT_PRICE
+     * @param int $entityId
+     * @param int $storeId
+     * @param array $additionalData
+     * @phpstan-param array<string, mixed> $additionalData
+     *
+     * @return void
+     * @throws InvalidArgumentException if the code, entity ID or store ID is invalid
      */
     public function addIndexEvent(string $code, int $entityId, int $storeId, array $additionalData = []): void
     {
-        if (empty($code)) {
-            throw new Exception('Trying to add index event without any code');
+        if ($code === '') {
+            throw new InvalidArgumentException('Trying to add index event without any code');
         }
 
-        if (empty($entityId)) {
-            throw new Exception(
+        if ($entityId < 1) {
+            throw new InvalidArgumentException(
                 sprintf(
-                    'Trying to add index event without entity id for index with code: %s',
-                    $code
-                )
-            );
-        }
-
-        if (! is_numeric($entityId)) {
-            throw new Exception(
-                sprintf(
-                    'Trying to add index event with invalid entity id: %s for index with code: %s',
+                    'Trying to add index event with invalid entity id: %d for index with code: %s',
                     $entityId,
                     $code
                 )
             );
         }
 
-        if ($this->variables->isEmpty($storeId)) {
-            throw new Exception(
+        if ($storeId < 0) {
+            throw new InvalidArgumentException(
                 sprintf(
-                    'Trying to add index event without store id for index with code: %s and entity id: %d',
-                    $code,
-                    $entityId
-                )
-            );
-        }
-
-        if (! is_numeric($storeId)) {
-            throw new Exception(
-                sprintf(
-                    'Trying to add index event with invalid store id: %s for index with code: %s and entity id: %d',
+                    'Trying to add index event with invalid store id: %d for index with code: %s and entity id: %d',
                     $storeId,
                     $code,
                     $entityId
@@ -148,52 +142,30 @@ class Indexing
             );
         }
 
-        if ($storeId == 0) {
+        if ($storeId === 0) {
             foreach ($this->storeHelper->getStores() as $store) {
-                $this->addIndexEvent(
-                    $code,
-                    $entityId,
-                    $this->variables->intValue($store->getId()),
-                    $additionalData
-                );
+                $this->addIndexEvent($code, $entityId, $this->variables->intValue($store->getId()), $additionalData);
             }
 
             return;
         }
 
-        if (! array_key_exists(
-            $code,
-            $this->indexEvents
-        )) {
-            $this->indexEvents[ $code ] = [];
-        }
-
-        if (! array_key_exists(
-            $storeId,
-            $this->indexEvents[ $code ]
-        )) {
-            $this->indexEvents[ $code ][ $storeId ] = [];
-        }
-
-        if (! array_key_exists(
-            $entityId,
-            $this->indexEvents[ $code ][ $storeId ]
-        )) {
-            $this->indexEvents[ $code ][ $storeId ][ $entityId ] = [];
-        }
-
-        $this->indexEvents[ $code ][ $storeId ][ $entityId ] = array_merge(
-            $this->indexEvents[ $code ][ $storeId ][ $entityId ],
+        $this->indexEvents[$code][$storeId][$entityId] = array_merge(
+            $this->indexEvents[$code][$storeId][$entityId] ?? [],
             $additionalData
         );
     }
 
     /**
-     * @throws Throwable
+     * Returns the codes of the indexes that are updated, in the order of the update.
+     *
+     * The flat indexes are only included if the flat catalog is enabled.
+     *
+     * @return list<string>
      */
-    public function reindex(): void
+    public function getIndexCodes(): array
     {
-        $indexer = [
+        $indexCodes = [
             Data::PROCESS_CATALOGINVENTORY_STOCK,
             Data::PROCESS_INVENTORY_STOCK,
             Data::PROCESS_CATALOG_PRODUCT_ATTRIBUTE,
@@ -206,157 +178,129 @@ class Indexing
         ];
 
         if ($this->productFlatState->isFlatEnabled()) {
-            $indexer[] = Data::PROCESS_CATALOG_PRODUCT_FLAT;
+            $indexCodes[] = Data::PROCESS_CATALOG_PRODUCT_FLAT;
         }
 
         if ($this->categoryFlatState->isFlatEnabled()) {
-            $indexer[] = Data::PROCESS_CATALOG_CATEGORY_FLAT;
+            $indexCodes[] = Data::PROCESS_CATALOG_CATEGORY_FLAT;
         }
 
-        $reindex = new DataObject([
-            'indexer'      => $indexer,
-            'index_events' => $this->indexEvents
-        ]);
-
-        $this->eventManager->dispatch(
-            'infrangible_indexpartial_reindex_before',
-            ['reindex' => $reindex]
-        );
-
-        $this->indexEvents = $reindex->getData('index_events');
-
-        foreach ($reindex->getData('indexer') as $code) {
-            $this->reindexProcess($code);
-        }
-
-        $this->eventManager->dispatch(
-            'infrangible_indexpartial_reindex_reindex_after',
-            ['reindex' => $reindex]
-        );
+        return $indexCodes;
     }
 
     /**
+     * Updates the indexes for the collected entities and forgets them afterwards.
+     *
+     * @return void
      * @throws Throwable
      */
-    protected function reindexProcess(string $code): void
+    public function reindex(): void
     {
-        if (! array_key_exists(
-            $code,
-            $this->indexEvents
-        )) {
-            return;
+        $indexCodes = $this->getIndexCodes();
+
+        $reindex = new DataObject(['indexer' => $indexCodes, 'index_events' => $this->indexEvents]);
+
+        $this->eventManager->dispatch(static::EVENT_REINDEX_BEFORE, ['reindex' => $reindex]);
+
+        $indexCodes = $reindex->getData('indexer');
+        $indexEvents = $reindex->getData('index_events');
+
+        if (! is_array($indexCodes) || ! is_array($indexEvents)) {
+            throw new UnexpectedValueException('The indexes or entities to update are no arrays');
         }
 
+        foreach ($indexCodes as $code) {
+            $code = $this->variables->stringValue($code);
+
+            if (array_key_exists($code, $indexEvents) && is_array($indexEvents[$code])) {
+                $this->reindexProcess($code, $indexEvents[$code]);
+            }
+        }
+
+        $this->eventManager->dispatch(static::EVENT_REINDEX_AFTER, ['reindex' => $reindex]);
+
+        $this->indexEvents = [];
+    }
+
+    /**
+     * Updates one index for the given entities, or marks it as invalid in the mode "Update by Schedule".
+     *
+     * @param string $code
+     * @param array $indexData additional data by entity ID by store ID
+     * @phpstan-param array<int|string, mixed> $indexData
+     *
+     * @return void
+     * @throws Throwable
+     */
+    protected function reindexProcess(string $code, array $indexData): void
+    {
         $indexer = $this->getIndexerByCode($code);
 
         if ($indexer->isScheduled()) {
             $this->setIndexModeRequireReindex($indexer);
-        } else {
-            $partialIndexer = $this->dataHelper->getIndexer($indexer);
 
-            if (! $partialIndexer) {
-                throw new Exception(
-                    sprintf(
-                        'No indexer found was index process with code: %s',
-                        $code
-                    )
-                );
-            }
+            return;
+        }
 
-            $partialIndexer->setTest($this->isTest());
+        $partialIndexer = $this->dataHelper->getIndexer($indexer);
 
-            $partialIndexer->prepareData($this->indexEvents[ $code ]);
+        if ($partialIndexer === null) {
+            throw new UnexpectedValueException(sprintf('No partial indexer found for index with code: %s', $code));
+        }
 
-            if ($partialIndexer->shouldRunFullIndex()) {
-                $this->indexHelper->runIndexProcess($indexer);
-            } else {
-                $this->dataHelper->executePartialIndexer($partialIndexer);
-            }
+        $partialIndexer->setTest($this->isTest());
+        $partialIndexer->prepareData($indexData);
+
+        if (! $partialIndexer->shouldRunFullIndex()) {
+            $partialIndexer->execute();
+        } elseif (! $this->isTest()) {
+            $this->indexHelper->runIndexProcess($indexer);
         }
     }
 
     /**
-     * @throws Exception
+     * Marks an index in the mode "Update by Schedule" as invalid, so that the next cron run rebuilds it.
+     *
+     * @param Indexer $indexer
+     *
+     * @return void
+     * @throws Throwable
      */
-    public function setIndexModeRequireReindex(Indexer $indexer): void
+    protected function setIndexModeRequireReindex(Indexer $indexer): void
     {
-        if ($indexer->getStatus() != StateInterface::STATUS_INVALID) {
-            $this->logging->info(
-                sprintf(
-                    'Setting index with name: %s to status: %s',
-                    $indexer->getId(),
-                    StateInterface::STATUS_INVALID
-                )
-            );
-
-            if (! $this->isTest()) {
-                /** @var Indexer\State $state */
-                $state = $indexer->getState();
-
-                $state->setStatus(StateInterface::STATUS_INVALID);
-
-                $this->stateResourceFactory->create()->save($state);
-            }
+        if ($indexer->getStatus() === StateInterface::STATUS_INVALID) {
+            return;
         }
-    }
 
-    public function getIndexerByCode(string $code): Indexer
-    {
-        $this->logging->debug(
-            sprintf(
-                'Loading indexer with code: %s',
-                $code
-            )
+        $this->logging->info(
+            sprintf('Setting index with name: %s to status: %s', $indexer->getId(), StateInterface::STATUS_INVALID)
         );
 
-        if ($code == Data::PROCESS_CATALOG_URL_REWRITE_CATEGORY || $code == Data::PROCESS_CATALOG_URL_REWRITE_PRODUCT) {
-            $indexer = $this->transientIndexerFactory->create();
+        if (! $this->isTest()) {
+            $this->indexHelper->runIndexProcess($indexer);
+        }
+    }
 
-            $indexer->setId($code);
-            $indexer->setData(
-                'action_class',
-                $code == Data::PROCESS_CATALOG_URL_REWRITE_CATEGORY ? CategoryUrlRewrite::class :
-                    ProductUrlRewrite::class
-            );
-        } else {
-            try {
-                $indexer = $this->indexerFactory->create();
+    /**
+     * Returns the indexer of an index, for the URL rewrites one that exists only at runtime.
+     *
+     * @param string $code
+     *
+     * @return Indexer
+     * @throws InvalidArgumentException if there is no index with the code
+     */
+    public function getIndexerByCode(string $code): Indexer
+    {
+        $this->logging->debug(sprintf('Loading indexer with code: %s', $code));
 
-                $indexer->load($code);
-
-                if (! $indexer->getId()) {
-                    $this->logging->error(
-                        sprintf(
-                            'Could not load index process with code: %s',
-                            $code
-                        )
-                    );
-
-                    $indexer = null;
-                }
-            } catch (Exception $exception) {
-                $this->logging->error(
-                    sprintf(
-                        'Could not load index process with code: %s',
-                        $code
-                    )
-                );
-                $this->logging->error($exception);
-
-                $indexer = null;
-            }
+        if ($this->dataHelper->isUrlRewriteIndex($code)) {
+            return $this->dataHelper->createUrlRewriteIndexer($code);
         }
 
+        $indexer = $this->indexerFactory->create();
+
+        $indexer->load($code);
+
         return $indexer;
-    }
-
-    public function isTest(): bool
-    {
-        return $this->test === true;
-    }
-
-    public function setTest(bool $test = true): void
-    {
-        $this->test = $test;
     }
 }

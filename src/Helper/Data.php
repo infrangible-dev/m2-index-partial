@@ -2,24 +2,28 @@
 
 declare(strict_types=1);
 
-namespace Infrangible\IndexPartial\Helper;
-
-use Exception;
-use FeWeDev\Base\Variables;
-use Infrangible\Core\Helper\Index;
-use Infrangible\Core\Helper\Stores;
-use Infrangible\IndexPartial\Model\Indexer;
-use Magento\Framework\App\Helper\AbstractHelper;
-use Magento\Framework\App\Helper\Context;
-use Magento\Framework\Validator\UniversalFactory;
-use Throwable;
-
 /**
  * @author      Andreas Knollmann
- * @copyright   Copyright (c) 2014-2024 Softwareentwicklung Andreas Knollmann
+ * @copyright   Copyright (c) 2014-2026 Softwareentwicklung Andreas Knollmann
  * @license     http://www.opensource.org/licenses/mit-license.php MIT
  */
-class Data extends AbstractHelper
+
+namespace Infrangible\IndexPartial\Helper;
+
+use Infrangible\Core\Helper\Stores;
+use Infrangible\IndexPartial\Model\Indexer;
+use Infrangible\IndexPartial\Model\TransientIndexer;
+use Infrangible\IndexPartial\Model\TransientIndexer\CategoryUrlRewrite;
+use Infrangible\IndexPartial\Model\TransientIndexer\ProductUrlRewrite;
+use Infrangible\IndexPartial\Model\TransientIndexerFactory;
+use InvalidArgumentException;
+use Magento\Framework\ObjectManagerInterface;
+use UnexpectedValueException;
+
+/**
+ * The codes of the indexes that can be updated for single entities, and the creation of their indexers.
+ */
+class Data
 {
     /** @var string */
     public const PROCESS_CATALOGINVENTORY_STOCK = 'cataloginventory_stock';
@@ -54,66 +58,89 @@ class Data extends AbstractHelper
     /** @var string */
     public const PROCESS_INVENTORY_STOCK = 'inventory';
 
-    /** @var Variables */
-    protected $variables;
-
-    /** @var Index */
-    protected $indexHelper;
-
-    /** @var Stores */
-    protected $storeHelper;
-
-    /** @var UniversalFactory */
-    protected $universalFactory;
-
+    /**
+     * @param Stores $storeHelper
+     * @param ObjectManagerInterface $objectManager
+     * @param TransientIndexerFactory $transientIndexerFactory
+     */
     public function __construct(
-        Context $context,
-        Variables $variables,
-        Index $indexHelper,
-        Stores $storeHelper,
-        UniversalFactory $universalFactory
+        protected Stores $storeHelper,
+        protected ObjectManagerInterface $objectManager,
+        protected TransientIndexerFactory $transientIndexerFactory
     ) {
-        parent::__construct($context);
-
-        $this->variables = $variables;
-        $this->indexHelper = $indexHelper;
-        $this->storeHelper = $storeHelper;
-
-        $this->universalFactory = $universalFactory;
     }
 
+    /**
+     * Returns the partial indexer of a Magento indexer, or null if the index has none.
+     *
+     * The class of the partial indexer is configured in infrangible_indexpartial/indexer/<index code>.
+     *
+     * @param \Magento\Indexer\Model\Indexer $indexer
+     *
+     * @return Indexer|null
+     * @throws UnexpectedValueException if the configured class is no partial indexer
+     */
     public function getIndexer(\Magento\Indexer\Model\Indexer $indexer): ?Indexer
     {
-        $modelClass = $this->storeHelper->getStoreConfig(
-            sprintf(
-                'infrangible_indexpartial/indexer/%s',
-                $indexer->getId()
-            )
+        $className = $this->storeHelper->getStoreConfig(
+            sprintf('infrangible_indexpartial/indexer/%s', $indexer->getId())
         );
 
-        $model = ! $this->variables->isEmpty($modelClass) ? $this->universalFactory->create($modelClass) : null;
-
-        /** @var Indexer $model */
-        if ($model) {
-            $model->setIndexer($indexer);
+        if (! is_string($className) || $className === '') {
+            return null;
         }
+
+        $model = $this->objectManager->create($className);
+
+        if (! $model instanceof Indexer) {
+            throw new UnexpectedValueException(
+                sprintf('The class: %s of the index: %s is no partial indexer', $className, $indexer->getId())
+            );
+        }
+
+        $model->setIndexer($indexer);
 
         return $model;
     }
 
     /**
-     * @throws Exception
+     * Checks whether the index is one of the URL rewrites, which Magento updates without an indexer.
+     *
+     * @param string $code
+     *
+     * @return bool
      */
-    public function executePartialIndexer(Indexer $indexer): void
+    public function isUrlRewriteIndex(string $code): bool
     {
-        $indexer->execute();
+        return in_array(
+            $code,
+            [static::PROCESS_CATALOG_URL_REWRITE_CATEGORY, static::PROCESS_CATALOG_URL_REWRITE_PRODUCT],
+            true
+        );
     }
 
     /**
-     * @throws Throwable
+     * Creates the indexer of the URL rewrites of categories or products.
+     *
+     * @param string $code PROCESS_CATALOG_URL_REWRITE_CATEGORY or PROCESS_CATALOG_URL_REWRITE_PRODUCT
+     *
+     * @return TransientIndexer
+     * @throws InvalidArgumentException if the code is no URL rewrite index
      */
-    public function executeFullIndexer(Indexer $indexer): void
+    public function createUrlRewriteIndexer(string $code): TransientIndexer
     {
-        $this->indexHelper->runIndexProcess($indexer->getIndexer());
+        if (! $this->isUrlRewriteIndex($code)) {
+            throw new InvalidArgumentException(sprintf('The index: %s has no URL rewrites', $code));
+        }
+
+        $indexer = $this->transientIndexerFactory->create();
+
+        $indexer->setId($code);
+        $actionClass = $code === static::PROCESS_CATALOG_URL_REWRITE_CATEGORY ?
+            CategoryUrlRewrite::class : ProductUrlRewrite::class;
+
+        $indexer->setData('action_class', $actionClass);
+
+        return $indexer;
     }
 }

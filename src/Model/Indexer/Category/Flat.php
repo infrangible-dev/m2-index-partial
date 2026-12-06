@@ -2,46 +2,38 @@
 
 declare(strict_types=1);
 
+/**
+ * @author      Andreas Knollmann
+ * @copyright   Copyright (c) 2014-2026 Softwareentwicklung Andreas Knollmann
+ * @license     http://www.opensource.org/licenses/mit-license.php MIT
+ */
+
 namespace Infrangible\IndexPartial\Model\Indexer\Category;
 
-use Exception;
 use Infrangible\IndexPartial\Model\Indexer;
 
 /**
- * @author      Andreas Knollmann
- * @copyright   Copyright (c) 2014-2024 Softwareentwicklung Andreas Knollmann
- * @license     http://www.opensource.org/licenses/mit-license.php MIT
+ * Updates the index catalog_category_flat for the collected categories.
  */
 class Flat extends Indexer
 {
     /**
-     * @throws Exception
+     * Returns the name of the index for the log.
+     *
+     * @return string
      */
-    protected function performReindex(): void
+    protected function getIndexName(): string
     {
-        $allEntityIds = $this->getAllEntityIds();
-
-        $this->logging->debug(
-            sprintf(
-                'Updating category flat index for %d category(s)',
-                count($allEntityIds)
-            )
-        );
-
-        if (! $this->isTest()) {
-            $this->getIndexer()->reindexList($allEntityIds);
-        }
-
-        $this->logging->info(
-            sprintf(
-                'Category flat index was updated for %d category(s)',
-                count($allEntityIds)
-            )
-        );
+        return 'category flat index';
     }
 
-    protected function getFullIndexThreshold(): int
+    /**
+     * Returns the name of the entities for the log.
+     *
+     * @return string
+     */
+    protected function getEntityName(): string
     {
-        return static::NO_THRESHOLD;
+        return 'category(ies)';
     }
 }
