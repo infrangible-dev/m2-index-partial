@@ -22,6 +22,7 @@ use Magento\CatalogUrlRewrite\Model\Map\DatabaseMapPool;
 use Magento\CatalogUrlRewrite\Observer\UrlRewriteHandler;
 use Magento\Framework\Exception\NoSuchEntityException;
 use Magento\Framework\Model\AbstractModel;
+use Magento\Store\Model\Store;
 use Magento\UrlRewrite\Model\UrlPersistInterface;
 use Psr\Log\LoggerInterface;
 
@@ -87,6 +88,10 @@ class CategoryUrlRewrite extends UrlRewrite
     protected function indexEntity(int $entityId): void
     {
         $category = $this->categoryHelper->loadCategory($entityId);
+
+        // without a store, the store views of the category would include the current store, also if its root
+        // category is another one
+        $category->setStoreId(Store::DEFAULT_STORE_ID);
 
         if ($this->variables->intValue($category->getLevel()) >= self::MIN_LEVEL) {
             foreach ($category->getStoreIds() as $storeId) {

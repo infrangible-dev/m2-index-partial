@@ -38,8 +38,8 @@ but marked as invalid, so that the next cron run rebuilds them.
 
 ## URL rewrites
 
-The URL rewrites are rebuilt in every store view in which a product is visible or a category exists (root categories
-have no URL). A missing URL key is generated from the name and saved. If a URL is already taken by another product or
+The URL rewrites are rebuilt in every store view in which a product is visible or a category exists, that is the store
+views with its root category (root categories have no URL). A missing URL key is generated from the name and saved. If a URL is already taken by another product or
 category, a number is appended ("-1" up to "-10").
 
 ## Umlauts in URLs

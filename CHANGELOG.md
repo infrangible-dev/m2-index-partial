@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.0.1
+
+### Fixed
+
+- The URL rewrites of categories below another root category than the one of the default store view were also
+  written in the default store view.
+
 ## 3.0.0
 
 ### Breaking changes
